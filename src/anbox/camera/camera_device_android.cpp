@@ -53,6 +53,7 @@
 #include "anbox/logger.h"
 #include "anbox/camera/camera_device.h"
 #include "anbox/camera/camera_format_converters.h"
+#include "anbox/utils.h"
 
 #define  E(...)    ERROR(__VA_ARGS__)
 #define  W(...)    WARNING(__VA_ARGS__)
@@ -1168,6 +1169,9 @@ std::shared_ptr<CameraDevice> CameraDevice::openCameraDevice(const char* name,
 
   if (name != nullptr && *name != '\0') {
     camera_id = name;
+    /* CameraService lists the cameras as 'camera<id>'; the NDK knows the id. */
+    if (utils::string_starts_with(camera_id, kAndroidDeviceNamePrefix))
+      camera_id = camera_id.substr(strlen(kAndroidDeviceNamePrefix));
   } else {
     /* No explicit camera was requested, pick the first one the manager
      * reports. */

@@ -43,6 +43,13 @@
 
 namespace anbox::camera {
 
+/* Device names of the cameras listed by the Android backend, 'camera<id>'.
+ * The guest connects by device name and the NDK ids ('0', '1', ...) would
+ * otherwise collide with nothing in particular, but the prefix keeps them
+ * visibly apart from the '/dev/videoN' names of the Linux backend.
+ * CameraDevice::openCameraDevice() strips it again. */
+static const char *const kAndroidDeviceNamePrefix = "camera";
+
 /* Describes framebuffer, used by the client of camera capturing API.
  * This descritptor is used in camera_device_read_frame call.
  */

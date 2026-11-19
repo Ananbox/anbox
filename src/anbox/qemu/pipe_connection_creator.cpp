@@ -87,6 +87,8 @@ PipeConnectionCreator::PipeConnectionCreator(std::shared_ptr<Renderer> renderer,
 PipeConnectionCreator::PipeConnectionCreator(std::shared_ptr<Renderer> renderer, std::shared_ptr<Runtime> rt)
     : renderer_(renderer),
       runtime_(rt),
+      sensors_state_(std::make_shared<application::SensorsState>()),
+      gps_info_broker_(std::make_shared<application::GpsInfoBroker>()),
       next_connection_id_(0),
       connections_(
           std::make_shared<network::Connections<network::SocketConnection>>()) {

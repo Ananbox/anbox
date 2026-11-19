@@ -16,7 +16,22 @@
  */
 
 #include "anbox/camera/camera_device.h"
+#if defined(ANDROID)
+/* Android has no <linux/videodev2.h>; only the fourcc constants are used here,
+ * and their values are fixed by the V4L2 ABI. Keep these in step with the
+ * copies in anbox/camera/camera_format_converters.cpp. */
+#include <cstdint>
+#define ANBOX_V4L2_FOURCC(a, b, c, d)                                   \
+  (static_cast<uint32_t>(a) | (static_cast<uint32_t>(b) << 8) |         \
+   (static_cast<uint32_t>(c) << 16) | (static_cast<uint32_t>(d) << 24))
+#define V4L2_PIX_FMT_RGB32   ANBOX_V4L2_FOURCC('B', 'G', 'R', '4')
+#define V4L2_PIX_FMT_YUV420  ANBOX_V4L2_FOURCC('Y', 'U', '1', '2')
+#define V4L2_PIX_FMT_YVU420  ANBOX_V4L2_FOURCC('Y', 'V', '1', '2')
+#define V4L2_PIX_FMT_NV12    ANBOX_V4L2_FOURCC('N', 'V', '1', '2')
+#define V4L2_PIX_FMT_NV21    ANBOX_V4L2_FOURCC('N', 'V', '2', '1')
+#else
 #include <linux/videodev2.h>
+#endif
 
 #include "anbox/camera/camera_common.h"
 #include "anbox/camera/camera_format_converters.h"
@@ -147,8 +162,9 @@ class CameraMessageProcessor::ConnectionParameters : public anbox::DoNotCopyOrMo
   std::string device_name;
   /* Input channel to use to connect to the camera. */
   int                 inp_channel;
-  /* Camera information. */
-  const anbox::camera::CameraInfo*   camera_info;
+  /* Camera information. Not const: 'in_use' is the service's record of
+   * whether a client holds this camera, and this client is what clears it. */
+  anbox::camera::CameraInfo*         camera_info;
   /* Emulated camera device descriptor. */
   std::shared_ptr<CameraDevice>       camera;
   /* Buffer allocated for video frames.
@@ -240,10 +256,28 @@ CameraMessageProcessor::CameraMessageProcessor(
 }
 
 CameraMessageProcessor::~CameraMessageProcessor() {
-  if (connection_data_) {
-    DEBUG("Camera client for device '%s' on input channel %d is now closed",
-      connection_data_->device_name.c_str(), connection_data_->inp_channel);
+  if (!connection_data_)
+    return;
+
+  DEBUG("Camera client for device '%s' on input channel %d is now closed",
+    connection_data_->device_name.c_str(), connection_data_->inp_channel);
+
+  /* The guest drops the pipe without a 'disconnect' whenever the camera app is
+   * closed or killed, so this is where a camera is usually released. */
+  if (connection_data_->camera) {
+    connection_data_->camera->closeCameraDevice();
+    connection_data_->camera = NULL;
   }
+  if (connection_data_->video_frame) {
+    free(connection_data_->video_frame);
+    connection_data_->video_frame = NULL;
+  }
+
+  /* The guest connects by device name, which does not tell two cameras of the
+   * same model apart. Without clearing the flag such a camera stays unusable
+   * until the process restarts. */
+  if (connection_data_->camera_info)
+    connection_data_->camera_info->in_use = false;
 }
 
 bool CameraMessageProcessor::process_data(const std::vector<std::uint8_t> &data) {
@@ -368,9 +402,10 @@ void CameraMessageProcessor::disconnect(const std::string &param) {
       return;
   }
 
-  /* Close camera device. */
+  /* Close camera device and let the next client connect to it. */
   connection_data_->camera->closeCameraDevice();
   connection_data_->camera = NULL;
+  connection_data_->camera_info->in_use = false;
 
   DEBUG("Camera device '%s' is now disconnected", connection_data_->device_name.c_str());
 
@@ -551,10 +586,9 @@ void CameraMessageProcessor::stop(const std::string &param) {
     //return;
   }
 
-  /* Stop the camera. */
-  auto ci = CameraService::get()->getCameraInfoByDeviceName(connection_data_->device_name.c_str());
-  ci->in_use = false;
-
+  /* Stop the camera. The device stays in use until the client disconnects or
+   * goes away: clearing it here would let a second client open the same camera
+   * while this one still holds it. */
   if (connection_data_->camera->stopCapturing()) {
     ERROR("Cannot stop camera device '%s': %s",
       connection_data_->device_name.c_str(), strerror(errno));

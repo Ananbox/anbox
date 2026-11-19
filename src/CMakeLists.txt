@@ -359,14 +359,25 @@ set(SOURCES
 # The selection is by platform rather than by an option because the Linux
 # backend needs <linux/videodev2.h> and the Android backend needs the NDK
 # camera2 headers; neither compiles on the other platform.
-if(ANDROID)
+# Can be forced with -DANBOX_CAMERA_BACKEND=android|linux, which is how the
+# Android backend gets a host syntax check against an NDK sysroot.
+set(ANBOX_CAMERA_BACKEND "" CACHE STRING
+  "Camera backend to build; empty picks it from the platform")
+if(ANBOX_CAMERA_BACKEND STREQUAL "android")
   set(CAMERA_BACKEND_SOURCE anbox/camera/camera_device_android.cpp)
-  set(CAMERA_BACKEND_LIBRARIES camera2ndk mediandk android)
+  set(CAMERA_BACKEND_LIBRARIES camera2ndk mediandk)
+elseif(ANBOX_CAMERA_BACKEND STREQUAL "linux")
+  set(CAMERA_BACKEND_SOURCE anbox/camera/camera_device_linux.cpp)
+  set(CAMERA_BACKEND_LIBRARIES "")
+elseif(ANDROID)
+  set(CAMERA_BACKEND_SOURCE anbox/camera/camera_device_android.cpp)
+  set(CAMERA_BACKEND_LIBRARIES camera2ndk mediandk)
 else()
   set(CAMERA_BACKEND_SOURCE anbox/camera/camera_device_linux.cpp)
   set(CAMERA_BACKEND_LIBRARIES "")
 endif()
 list(APPEND SOURCES ${CAMERA_BACKEND_SOURCE})
+list(APPEND SOURCES anbox/qemu/pipe_processors_link.cpp)
 
 add_library(anbox-core STATIC ${SOURCES})
 target_link_libraries(anbox-core

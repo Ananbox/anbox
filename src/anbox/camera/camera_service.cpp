@@ -42,6 +42,38 @@ CameraService::CameraService() {
   std::string hw_camera_back = utils::get_env_value("ANBOX_HW_CAMERA_BACK", "");
   std::string hw_camera_front = utils::get_env_value("ANBOX_HW_CAMERA_FRONT", "");
 
+#if defined(__ANDROID__)
+  /* Ananbox runs this service inside the app, where nothing sets the
+   * environment the desktop build uses to opt into webcam emulation. The NDK
+   * backend enumerates the device's own cameras, so list them all: the guest
+   * connects by device name and would otherwise reach only whichever camera
+   * happens to answer first for a given name. */
+  if (!utils::string_starts_with(hw_camera_back, "webcam") &&
+      !utils::string_starts_with(hw_camera_front, "webcam")) {
+    int max_camera = atoi(utils::get_env_value("ANBOX_HW_CAMERA_MAX_CAMERA",
+        std::to_string(MAX_CAMERA_DEFAULT)).c_str());
+    const auto ci = anbox::camera::CameraDevice::enumerateCameraDevices(max_camera);
+    if (!ci) {
+      E("Error while enumerating camera devices");
+      return;
+    }
+    D("Found %d hardware cameras", ci->size());
+
+    for (auto &info : *ci) {
+      /* The enumeration result is a private copy; CameraService owns the
+       * entries it publishes and marks them in use for their lifetime. */
+      info.in_use = true;
+      info.device_name = kAndroidDeviceNamePrefix + info.device_name;
+      camera_info.push_back(info);
+      DEBUG("Camera '%s' connected facing %s using %.4s pixel format",
+        info.device_name.c_str(), info.direction.c_str(),
+        reinterpret_cast<const char*>(&info.pixel_format));
+    }
+
+    return;
+  }
+#endif
+
   /* Lets see if HW config uses web cameras. */
   if (!utils::string_starts_with(hw_camera_back, "webcam") &&
       !utils::string_starts_with(hw_camera_front, "webcam")) {
