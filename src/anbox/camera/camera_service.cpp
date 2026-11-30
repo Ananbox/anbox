@@ -61,8 +61,8 @@ CameraService::CameraService() {
 
     for (auto &info : *ci) {
       /* The enumeration result is a private copy; CameraService owns the
-       * entries it publishes and marks them in use for their lifetime. */
-      info.in_use = true;
+       * entries it publishes. 'in_use' is set by CameraMessageProcessor when
+       * a client actually connects, not by the enumeration that lists it. */
       info.device_name = kAndroidDeviceNamePrefix + info.device_name;
       camera_info.push_back(info);
       DEBUG("Camera '%s' connected facing %s using %.4s pixel format",
