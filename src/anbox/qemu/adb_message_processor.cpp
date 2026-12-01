@@ -16,6 +16,7 @@
  */
 
 #include "anbox/qemu/adb_message_processor.h"
+#include "anbox/logger.h"
 #include "anbox/network/delegate_connection_creator.h"
 #include "anbox/network/delegate_message_processor.h"
 #include "anbox/network/tcp_socket_messenger.h"
@@ -25,20 +26,14 @@
 #include <functional>
 
 namespace {
-const unsigned short default_adb_client_port{5037};
-// For the listening port we have to use an odd port in the 5555-5585 range so
-// the host can find us on start. See
-// https://developer.android.com/studio/command-line/adb.html.
+// Device's own adbd already owns TCP 5555. Listen on an odd port in the
+// emulator range so an external `adb connect <device-ip>:5559` reaches us
+// directly; bind 0.0.0.0 rather than loopback, since the client is off-device.
 const unsigned short default_host_listen_port{5559};
-constexpr const char *loopback_address{"127.0.0.1"};
 const std::string accept_command{"accept"};
 const std::string ok_command{"ok"};
 const std::string ko_command{"ko"};
 const std::string start_command{"start"};
-// This timeount should be too high to not cause a too long wait time for the
-// user until we connect to the adb host instance after it appeared and not
-// too short to not put unnecessary burden on the CPU.
-const boost::posix_time::seconds default_adb_wait_time{1};
 }
 
 using namespace std::placeholders;
@@ -111,26 +106,28 @@ void AdbMessageProcessor::wait_for_host_connection() {
   if (state_ != waiting_for_guest_accept_command)
     return;
 
+  // Only the first adbd pipe connection owns the listener; the spare one
+  // stays parked on the lock until we are torn down.
   if (!host_connector_) {
-    host_connector_ = std::make_shared<network::TcpSocketConnector>(
-        boost::asio::ip::address_v4::from_string(loopback_address),
-        default_host_listen_port, runtime_,
-        std::make_shared<
-            network::DelegateConnectionCreator<boost::asio::ip::tcp>>(
-            std::bind(&AdbMessageProcessor::on_host_connection, this, _1)));
+    try {
+      host_connector_ = std::make_shared<network::TcpSocketConnector>(
+          boost::asio::ip::address_v4::any(), default_host_listen_port, runtime_,
+          std::make_shared<
+              network::DelegateConnectionCreator<boost::asio::ip::tcp>>(
+              std::bind(&AdbMessageProcessor::on_host_connection, this, _1)));
+    } catch (const std::exception &e) {
+      WARNING("Failed to listen for adb clients on port %d: %s",
+              default_host_listen_port, e.what());
+      state_ = closed_by_host;
+      messenger_->close();
+      return;
+    }
+    INFO("Listening for adb clients on 0.0.0.0:%d", default_host_listen_port);
   }
 
-  try {
-    // Notify the adb host instance so that it knows on which port our
-    // proxy is waiting for incoming connections.
-    auto messenger = std::make_shared<network::TcpSocketMessenger>(
-        boost::asio::ip::address_v4::from_string(loopback_address), default_adb_client_port, runtime_);
-    auto message = utils::string_format("host:emulator:%d", default_host_listen_port);
-    auto handshake = utils::string_format("%04x%s", message.size(), message.c_str());
-    messenger->send(handshake.data(), handshake.size());
-  } catch (...) {
-    // Server not up. No problem, it will contact us when started.
-  }
+  // The guest stays parked after "accept" until an external client connects;
+  // on_host_connection() replies OKAY and drives the rest of the handshake.
+  // This keeps guest->host data from arriving before host_messenger_ exists.
 }
 
 void AdbMessageProcessor::on_host_connection(std::shared_ptr<boost::asio::basic_stream_socket<boost::asio::ip::tcp>> const &socket) {
