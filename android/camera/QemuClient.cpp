@@ -34,6 +34,31 @@
 #endif  // LOG_QUERIES
 namespace android {
 
+namespace {
+
+/* qemud_fd_read() performs a single read() and retries only on EINTR, which is
+ * enough for the packet-oriented qemu pipe but not for ananbox's stream
+ * socket. Return true only when the whole buffer has been filled. */
+bool qemud_read_full(int fd, void* data, size_t size)
+{
+    uint8_t* bytes = static_cast<uint8_t*>(data);
+    size_t done = 0;
+    while (done < size) {
+        ssize_t n = read(fd, bytes + done, size - done);
+        if (n > 0) {
+            done += static_cast<size_t>(n);
+        } else if (n == 0) {
+            errno = EIO;  /* peer closed the pipe mid-reply */
+            return false;
+        } else if (errno != EINTR) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
 /****************************************************************************
  * Qemu query
  ***************************************************************************/
@@ -289,11 +314,17 @@ status_t QemuClient::receiveMessage(void** data, size_t* data_size)
     /* The way the service replies to a query, it sends payload size first, and
      * then it sends the payload itself. Note that payload size is sent as a
      * string, containing 8 characters representing a hexadecimal payload size
-     * value. Note also, that the string doesn't contain zero-terminator. */
+     * value. Note also, that the string doesn't contain zero-terminator.
+     *
+     * ananbox connects the guest to the host over AF_UNIX SOCK_STREAM, not a
+     * packet pipe. A single read() can return less than requested: the frame
+     * reply is sent as several sends and is much larger than the socket
+     * buffer, so qemud_fd_read() (which makes only one attempt) used to see a
+     * short read and fail the whole frame. Read the header and the payload in
+     * a loop until the requested amount has arrived. */
     size_t payload_size;
     char payload_size_str[9];
-    int rd_res = qemud_fd_read(mPipeFD, payload_size_str, 8);
-    if (rd_res != 8) {
+    if (!qemud_read_full(mPipeFD, payload_size_str, 8)) {
         ALOGE("%s: Unable to obtain payload size: %s",
              __FUNCTION__, strerror(errno));
         return errno ? errno : EIO;
@@ -315,13 +346,12 @@ status_t QemuClient::receiveMessage(void** data, size_t* data_size)
              __FUNCTION__, payload_size);
         return ENOMEM;
     }
-    rd_res = qemud_fd_read(mPipeFD, *data, payload_size);
-    if (static_cast<size_t>(rd_res) == payload_size) {
+    if (qemud_read_full(mPipeFD, *data, payload_size)) {
         *data_size = payload_size;
         return NO_ERROR;
     } else {
-        ALOGE("%s: Read size %d doesnt match expected payload size %zu: %s",
-             __FUNCTION__, rd_res, payload_size, strerror(errno));
+        ALOGE("%s: Unable to read payload of %zu bytes: %s",
+             __FUNCTION__, payload_size, strerror(errno));
         free(*data);
         *data = NULL;
         return errno ? errno : EIO;
