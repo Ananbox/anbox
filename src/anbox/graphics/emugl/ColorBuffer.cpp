@@ -248,9 +248,11 @@ bool ColorBuffer::blitFromCurrentReadBuffer() {
   // black ColorBuffer.  This is most visible for TextureView based camera
   // preview, but affects every guest window surface.
   //
-  // Read the pixels back in the current context and upload them to m_tex
-  // in the helper context.  This is slower than the EGLImage path but does
-  // not rely on GL_OBJECT textures being readable across EGL contexts.
+  // Read the pixels back in the current context, then do the upload *and*
+  // the blit into m_tex entirely in the helper context. TextureDraw maps
+  // quad Y to texture Y the same way the original glCopyTexSubImage2D path
+  // did, so this keeps the original vertical orientation without any
+  // flip in Renderer::tessellate().
 
   std::vector<GLubyte> pixels(static_cast<size_t>(m_width) *
                               static_cast<size_t>(m_height) * 4);
@@ -269,19 +271,32 @@ bool ColorBuffer::blitFromCurrentReadBuffer() {
     return false;
   }
 
+  // m_blitTex was created in the helper context (see ColorBuffer::create),
+  // so upload and draw must both happen here.
   GLint prevTex = 0;
   glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
-  glBindTexture(GL_TEXTURE_2D, m_tex);
+  glBindTexture(GL_TEXTURE_2D, m_blitTex);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, m_width, m_height, GL_RGBA,
                   GL_UNSIGNED_BYTE, pixels.data());
-  const GLenum uploadError = glGetError();
   glBindTexture(GL_TEXTURE_2D, prevTex);
+  const GLenum uploadError = glGetError();
   if (uploadError != GL_NO_ERROR) {
     ERROR("ColorBuffer::blitFromCurrentReadBuffer: glTexSubImage2D failed: 0x%x",
           static_cast<unsigned>(uploadError));
     return false;
   }
+
+  if (!bindFbo(&m_fbo, m_tex)) {
+    return false;
+  }
+
+  GLint vport[4] = {0, 0, 0, 0};
+  glGetIntegerv(GL_VIEWPORT, vport);
+  glViewport(0, 0, m_width, m_height);
+  m_helper->getTextureDraw()->draw(m_blitTex);
+  glViewport(vport[0], vport[1], vport[2], vport[3]);
+  unbindFbo();
 
   return true;
 }
