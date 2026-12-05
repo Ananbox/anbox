@@ -24,6 +24,7 @@
 //#include "external/android-emugl/host/include/OpenGLESDispatch/EGLDispatch.h"
 
 #include <stdio.h>
+#include <vector>
 
 namespace {
 
@@ -234,34 +235,33 @@ void ColorBuffer::subUpdate(int x, int y, int width, int height,
 
 bool ColorBuffer::blitFromCurrentReadBuffer() {
   RenderThreadInfo* tInfo = RenderThreadInfo::get();
-  if (!tInfo->currContext) {
+  if (!tInfo || !tInfo->currContext) {
     // no Current context
     return false;
   }
 
-  // Copy the content of the current read surface into m_blitEGLImage.
-  // This is done by creating a temporary texture, bind it to the EGLImage
-  // then call glCopyTexSubImage2D().
-  GLuint tmpTex;
-  GLint currTexBind;
-  if (tInfo->currContext->isGL2()) {
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &currTexBind);
-    glGenTextures(1, &tmpTex);
-    glBindTexture(GL_TEXTURE_2D, tmpTex);
-    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, m_blitEGLImage);
-    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, m_width,
-                                m_height);
-    glDeleteTextures(1, &tmpTex);
-    glBindTexture(GL_TEXTURE_2D, currTexBind);
-  } else {
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &currTexBind);
-    glGenTextures(1, &tmpTex);
-    glBindTexture(GL_TEXTURE_2D, tmpTex);
-    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, m_blitEGLImage);
-    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, m_width,
-                                m_height);
-    glDeleteTextures(1, &tmpTex);
-    glBindTexture(GL_TEXTURE_2D, currTexBind);
+  // The previous implementation bound m_blitEGLImage into the *current*
+  // guest context and used glCopyTexSubImage2D() to capture the window
+  // surface, then switched to the helper context to draw m_blitTex into
+  // m_tex.  With the SwiftShader host GL used on this test device that
+  // sequence leaves m_blitTex empty, so every eglSwapBuffers() posts a
+  // black ColorBuffer.  This is most visible for TextureView based camera
+  // preview, but affects every guest window surface.
+  //
+  // Read the pixels back in the current context and upload them to m_tex
+  // in the helper context.  This is slower than the EGLImage path but does
+  // not rely on GL_OBJECT textures being readable across EGL contexts.
+
+  std::vector<GLubyte> pixels(static_cast<size_t>(m_width) *
+                              static_cast<size_t>(m_height) * 4);
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glReadPixels(0, 0, m_width, m_height, GL_RGBA, GL_UNSIGNED_BYTE,
+               pixels.data());
+  const GLenum readError = glGetError();
+  if (readError != GL_NO_ERROR) {
+    ERROR("ColorBuffer::blitFromCurrentReadBuffer: glReadPixels failed: 0x%x",
+          static_cast<unsigned>(readError));
+    return false;
   }
 
   ScopedHelperContext context(m_helper);
@@ -269,23 +269,19 @@ bool ColorBuffer::blitFromCurrentReadBuffer() {
     return false;
   }
 
-  if (!bindFbo(&m_fbo, m_tex)) {
+  GLint prevTex = 0;
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
+  glBindTexture(GL_TEXTURE_2D, m_tex);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, m_width, m_height, GL_RGBA,
+                  GL_UNSIGNED_BYTE, pixels.data());
+  const GLenum uploadError = glGetError();
+  glBindTexture(GL_TEXTURE_2D, prevTex);
+  if (uploadError != GL_NO_ERROR) {
+    ERROR("ColorBuffer::blitFromCurrentReadBuffer: glTexSubImage2D failed: 0x%x",
+          static_cast<unsigned>(uploadError));
     return false;
   }
-
-  // Save current viewport and match it to the current colorbuffer size.
-  GLint vport[4] = {
-      0,
-  };
-  glGetIntegerv(GL_VIEWPORT, vport);
-  glViewport(0, 0, m_width, m_height);
-
-  // render m_blitTex
-  m_helper->getTextureDraw()->draw(m_blitTex);
-
-  // Restore previous viewport.
-  glViewport(vport[0], vport[1], vport[2], vport[3]);
-  unbindFbo();
 
   return true;
 }

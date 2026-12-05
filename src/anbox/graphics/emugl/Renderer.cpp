@@ -533,9 +533,11 @@ bool Renderer::flushWindowSurfaceColorBuffer(HandleType p_surface) {
   if (!surface)
     return false;
 
-  surface->flushColorBuffer();
-
-  return true;
+  // An anbox window surface is backed by a host ColorBuffer.  If the copy
+  // from the guest draw surface fails, queueing the guest buffer would post
+  // a stale/black frame (most visible with TextureView camera preview).
+  // Propagate the failure instead of silently posting it.
+  return surface->flushColorBuffer();
 }
 
 bool Renderer::setWindowSurfaceColorBuffer(HandleType p_surface,
