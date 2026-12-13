@@ -255,10 +255,12 @@ void CallbackNotifier::onNextFrameAvailable(const void* frame,
             /* Compress the frame to JPEG. Note that when taking pictures, we
              * have requested camera device to provide us with NV21 frames. */
             NV21JpegCompressor compressor;
-            status_t res =
-                compressor.compressRawImage(frame, camera_dev->getFrameWidth(),
-                                            camera_dev->getFrameHeight(),
-                                            mJpegQuality);
+            status_t res = compressor.init();
+            if (res == NO_ERROR) {
+                res = compressor.compressRawImage(frame, camera_dev->getFrameWidth(),
+                                                  camera_dev->getFrameHeight(),
+                                                  mJpegQuality);
+            }
             if (res == NO_ERROR) {
                 camera_memory_t* jpeg_buff =
                     mGetMemoryCB(-1, compressor.getCompressedSize(), 1, NULL);

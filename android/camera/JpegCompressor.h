@@ -28,11 +28,15 @@
 namespace android {
 
 /* Encapsulates a converter between YV12, and JPEG formats.
+ *
+ * The JPEG encoder lives in a separate shared library that is loaded on
+ * demand. init() must be called and must return NO_ERROR before any of the
+ * compression methods may be used.
  */
 class NV21JpegCompressor
 {
 public:
-    /* Constructs JpegCompressor instance. */
+    /* Constructs JpegCompressor instance. No library loading is done here. */
     NV21JpegCompressor();
     /* Destructs JpegCompressor instance. */
     ~NV21JpegCompressor();
@@ -42,6 +46,15 @@ public:
      ***************************************************************************/
 
 public:
+    /* Loads the JPEG stub library and initializes the encoder.
+     * Tries the 64-bit and 32-bit library paths in architecture-appropriate
+     * order so the module works in both 32-bit and 64-bit guests.
+     * Return:
+     *  NO_ERROR on success, or an appropriate error status. Callers must
+     *  check this before calling compressRawImage().
+     */
+    status_t init();
+
     /* Compresses raw NV21 image into a JPEG.
      * The compressed image will be saved in mStream member of this class. Use
      * getCompressedSize method to obtain buffer size of the compressed image,
@@ -85,8 +98,15 @@ protected:
     int                     mStrides[2];
 
 private:
-    // library handle to dlopen
+    // Library handle, shared by all instances.
     static void* mDl;
+    // Resolved entry points, valid only after a successful init().
+    void* mInitFunc;
+    void* mCleanupFunc;
+    void* mCompressFunc;
+    void* mGetCompressedImageFunc;
+    void* mGetCompressedSizeFunc;
+    bool mStubInitialized;
     JpegStub mStub;
 };
 
