@@ -218,7 +218,10 @@ static int hwc_set(hwc_composer_device_1_t* dev, size_t numDisplays,
 
 static int hwc_event_control(hwc_composer_device_1* dev, int disp,
                              int event, int enabled) {
-    return -EFAULT;
+    // ananbox has no real hardware vsync; returning success here lets
+    // HWComposer enable its built-in 60Hz VSyncThread instead of falling back
+    // to the 1-second "Timed out waiting for hw vsync" fake path.
+    return 0;
 }
 
 static void hwc_register_procs(hwc_composer_device_1* dev,
